@@ -27,15 +27,24 @@ Run /palace:create first.
 
 ## Step 3 — Stamp current session with project
 
-Try `$CLAUDE_SESSION_ID` first:
+Find this session's own file by its id, never by recency: with parallel sessions, the most recent
+untagged file belongs to another project, possibly another client's. The Bash tool exposes the id
+as `$CLAUDE_CODE_SESSION_ID`. On the first turn of a session the `Stop` hook has not written the file
+yet, so sync it on demand before looking again:
 ```bash
-grep -rl --include="*.md" "$CLAUDE_SESSION_ID" ~/obsidian/claude-sessions/ 2>/dev/null | head -1
+SID="${CLAUDE_CODE_SESSION_ID:-$CLAUDE_SESSION_ID}"
+if [ -n "$SID" ]; then
+  f=$(find ~/obsidian/claude-sessions -name "*-${SID:0:8}.md" 2>/dev/null | head -1)
+  if [ -z "$f" ]; then
+    VAULT_DIR=~/obsidian python3 ~/.claude/skills/sync-claude-sessions/scripts/claude-sessions -q sync --session-id "$SID"
+    f=$(find ~/obsidian/claude-sessions -name "*-${SID:0:8}.md" 2>/dev/null | head -1)
+  fi
+  echo "$f"
+fi
 ```
 
-If empty (env var unavailable in Bash tool), fall back to the most recently modified session file with `projects: []` unset:
-```bash
-find ~/obsidian/claude-sessions -name "*.md" -mtime -2 -exec grep -l --null "^projects: \[\]" {} + 2>/dev/null | xargs -0 ls -t | head -1
-```
+No id or still no file → skip the stamp and say so in the final report. Never fall back to another
+session's file.
 
 Once found, update the `projects` frontmatter field — replace `projects: []` with:
 ```
@@ -81,7 +90,7 @@ Output:
 
 ## Step 6 — Recent sessions + Open MRs (append to brief)
 
-Same as `/palace:read` Steps 5–6 (recent sessions table from `claude-sessions/`, open MRs/PRs via git remote + GitHub/GitLab API using `~/.claude/tokens/{host}`).
+Same as `/palace:read` Steps 5–6 (recent sessions table from `claude-sessions/`, open MRs/PRs via git remote: `gh` for GitHub, `~/.claude/tokens/{host}` for GitLab).
 
 ---
 
