@@ -132,6 +132,13 @@ def git_commit_epoch(repo):
     return None
 
 
+def wing_commit_epoch(e):
+    """Newest commit across the wing's legacy `repo` and every declared `repos` path."""
+    paths = {e.get("repo")} | {r.get("path") for r in repos(e)}
+    epochs = [git_commit_epoch(p) for p in paths if p]
+    return max((ep for ep in epochs if ep), default=None)
+
+
 def newest_session_epoch(slug):
     """Newest mtime among claude-sessions transcripts tagged to slug. Bounded
     scan — used by `doctor`, not by the SessionStart hot path."""
@@ -281,7 +288,7 @@ def cmd_activity(args):
     e = entry(args[0]) if args else None
     if not e:
         return
-    ep = git_commit_epoch(e["repo"])
+    ep = wing_commit_epoch(e)
     if ep:
         print(ep)
 
@@ -405,7 +412,7 @@ def cmd_quiz_status(args):
         return
     import time
     now = int(time.time())
-    act = git_commit_epoch(e["repo"]) or newest_session_epoch(slug)
+    act = wing_commit_epoch(e) or newest_session_epoch(slug)
     if not act or (now - act) // 86400 > DORMANT_DAYS:
         return  # dormant or no activity signal — don't nag a dead project
     last_quiz = quiz_log_last_date(slug)
@@ -612,7 +619,7 @@ def cmd_doctor(args):
         if is_archived(slug):
             print(f"{slug:32} {'-':14} archived")
             continue
-        act = git_commit_epoch(p["repo"]) or newest_session_epoch(slug)
+        act = wing_commit_epoch(p) or newest_session_epoch(slug)
         ctx = context_mtime(slug)
         act_d = (now - act) // 86400 if act else None
         status = "ok"

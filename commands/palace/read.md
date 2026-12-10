@@ -141,20 +141,33 @@ find . -maxdepth 3 -name ".git" -type d 2>/dev/null | while read gitdir; do
 done
 ```
 
-For each remote, parse host + project path (SSH `git@HOST:ORG/REPO.git` or HTTPS `https://HOST/ORG/REPO.git`).
+For each remote, parse host + project path (SSH `git@HOST:ORG/REPO.git`, `ssh://git@HOST/ORG/REPO.git` or HTTPS `https://HOST/ORG/REPO.git`):
+```bash
+HOST=$(printf '%s' "$remote" | sed -E 's#^(git@|ssh://git@|https://)([^:/]+).*#\2#')
+SLUG=$(printf '%s' "$remote" | sed -E 's#^(git@[^:]+:|ssh://git@[^/]+/|https://[^/]+/)##; s#\.git$##')
+```
 
-Token lookup: read it into `TOKEN` inside the same command as the `curl` call, so the value never prints into the transcript: `TOKEN=$(cat ~/.claude/tokens/{host} 2>/dev/null)`
+A host starting with `github.com` is GitHub, SSH aliases included (`github.com-work` names a second
+account's key in `~/.ssh/config`). Any other host is GitLab.
 
-**GitLab** (host ≠ `github.com`):
+**GitHub**: go through `gh`, never a token file. The active account may not see the repo, so try it
+first, then each other logged-in account; the first that answers wins. The token stays inside the
+command substitution and never prints:
+```bash
+for u in "" $(gh auth status --hostname github.com --json hosts --jq '.hosts["github.com"][].login' 2>/dev/null); do
+  if [ -z "$u" ]; then out=$(gh api "repos/$SLUG/pulls?state=open&per_page=20" --jq '.[] | [.head.ref, .title, .user.login, .updated_at[:10]] | @tsv' 2>/dev/null)
+  else out=$(GH_TOKEN=$(gh auth token --hostname github.com --user "$u") gh api "repos/$SLUG/pulls?state=open&per_page=20" --jq '.[] | [.head.ref, .title, .user.login, .updated_at[:10]] | @tsv' 2>/dev/null); fi
+  [ $? -eq 0 ] && break
+  out="UNREACHABLE"
+done
+printf '%s\n' "$out"
+```
+
+**GitLab**: read the token into `TOKEN` inside the same command as the `curl` call, so the value never
+prints into the transcript: `TOKEN=$(cat ~/.claude/tokens/$HOST 2>/dev/null)`
 ```bash
 curl -sf --max-time 5 -H "PRIVATE-TOKEN: $TOKEN" \
   "https://$HOST/api/v4/projects/$PROJECT_ENCODED/merge_requests?state=opened&per_page=20"
-```
-
-**GitHub**:
-```bash
-curl -sf --max-time 5 -H "Authorization: Bearer $TOKEN" \
-  "https://api.github.com/repos/ORG/REPO/pulls?state=open&per_page=20"
 ```
 
 Render:
@@ -165,8 +178,9 @@ Render:
 | web-api | fix/PROJ-150 | fix: response ordering | @you | 2026-06-10 |
 ```
 
-- Missing token → skip repo silently, add `_(token missing for HOST — run: echo TOKEN > ~/.claude/tokens/HOST)_`
+- GitHub `UNREACHABLE` (no logged-in account sees the repo) → `⚠ No gh account can read ORG/REPO`, continue.
+- GitLab token missing → skip repo silently, add `_(token missing for HOST: run echo TOKEN > ~/.claude/tokens/HOST)_`
 - Empty result → `No open MRs.`
-- `curl` failure → `⚠ Could not reach HOST`, continue.
+- GitLab `curl` failure → `⚠ Could not reach HOST`, continue.
 
 Stop here. Do not update any files.
