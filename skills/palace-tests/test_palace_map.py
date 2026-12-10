@@ -209,6 +209,48 @@ class ArchiveTests(unittest.TestCase):
         self.assertNotIn("status: archived", readme.read_text())
 
 
+def git_repo_at(path: Path, days_ago: int):
+    """A git repo whose single commit is dated `days_ago` days back."""
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / "f.txt").write_text("x")
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True)
+    stamp = f"{int(time.time()) - days_ago * 86400} +0000"
+    env = {**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+    subprocess.run(["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-q", "-m", "c"], check=True, env=env)
+    return path
+
+
+class WingActivityTests(unittest.TestCase):
+    """A wing spanning several repos is as active as its most recent repo, not as its
+    legacy `repo` field (often a parent checkout that rarely gets commits)."""
+
+    def _vault(self):
+        root = make_vault([{"slug": "multi", "globs": ["*/multi*"], "memdir": "-m", "repo": "~/x"}])
+        parent = git_repo_at(root / "parent", days_ago=120)
+        app = git_repo_at(root / "parent-app", days_ago=1)
+        (root / "projects" / "_mapping.json").write_text(json.dumps({"projects": [{
+            "slug": "multi", "globs": ["*/multi*"], "memdir": "-m", "repo": str(parent),
+            "repos": [{"remote": "parent", "path": str(parent), "dir": "parent"},
+                      {"remote": "app", "path": str(app), "dir": "app"}]}]}, indent=2))
+        return root
+
+    def test_activity_takes_newest_repo(self):
+        root = self._vault()
+        rc, out, _ = run(root, "activity", "multi")
+        self.assertEqual(rc, 0)
+        age_days = (time.time() - int(out.strip())) / 86400
+        self.assertLess(age_days, 2)
+
+    def test_doctor_not_dormant_when_one_repo_is_active(self):
+        root = self._vault()
+        rc, out, _ = run(root, "doctor")
+        self.assertEqual(rc, 0)
+        line = next(l for l in out.splitlines() if l.startswith("multi"))
+        self.assertNotIn("DORMANT", line)
+
+
 class StalenessTests(unittest.TestCase):
     """Drives palace-context.sh: a git repo with a commit newer than CONTEXT.md must
     trigger the staleness banner; a fresh CONTEXT.md must not."""
